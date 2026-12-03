@@ -17,13 +17,12 @@ from reference import warp_ref as RW
 from src import images
 from src.config import BENCH_REPEAT, BENCH_WARMUP, FIG_DIR, SEED
 from src.experiments import AFFINE_DST, AFFINE_SRC, PERSP_DST, PERSP_SRC
-from src.plotting import FIG_W_2X2, FIG_W_FULL, PANEL_TITLE_SIZE, panel_grid, save_panels, setup_style, show_image
+from src.plotting import FIG_W_FULL, PANEL_TITLE_SIZE, panel_grid, save_panels, setup_style, show_image
 from src.tables import write_table
 
 INTERP_CV: dict[str, int] = {"nearest": cv2.INTER_NEAREST, "linear": cv2.INTER_LINEAR,
                              "cubic": cv2.INTER_CUBIC}
 INTERP_LABEL: dict[str, str] = {"nearest": "nearest", "linear": "bilinear", "cubic": "bicubic (a = −0.75)"}
-OPENCV_INTER_BITS: int = 5          # OpenCV lượng tử hóa tọa độ về 1/2^5 = 1/32 pixel
 RESIZE_FACTOR: int = 4
 RESIZE_INPUT: tuple[int, int] = (256, 256)
 ROTATE_ANGLE: float = 45.0
@@ -156,26 +155,6 @@ def build_cases() -> list[Case]:
     ]
 
 
-def quantized_psnr() -> dict[str, dict[str, float]]:
-    """Kiểm chứng: lượng tử hóa tọa độ của bản tự cài đặt về 1/32 px làm PSNR so với OpenCV tăng lên."""
-    cam = images.load_camera()
-    size = (cam.shape[1], cam.shape[0])
-    center = ((size[0] - 1) / 2, (size[1] - 1) / 2)
-    m = cv2.getRotationMatrix2D(center, ROTATE_ANGLE, 1)
-    h = cv2.getPerspectiveTransform(np.float32(PERSP_SRC), np.float32(PERSP_DST))
-    out: dict[str, dict[str, float]] = {}
-    for it in ("linear", "cubic"):
-        cv_rot = cv2.warpAffine(cam, m, size, flags=INTERP_CV[it])
-        cv_per = cv2.warpPerspective(cam, h, size, flags=INTERP_CV[it])
-        out[f"xoay {ROTATE_ANGLE:g}°, {INTERP_LABEL[it]}"] = {
-            "float": psnr(RW.warp_affine_ref(cam, m, size, it), cv_rot),
-            "q32": psnr(RW.warp_affine_ref(cam, m, size, it, coord_bits=OPENCV_INTER_BITS), cv_rot)}
-        out[f"phối cảnh, {INTERP_LABEL[it]}"] = {
-            "float": psnr(RW.warp_perspective_ref(cam, h, size, it), cv_per),
-            "q32": psnr(RW.warp_perspective_ref(cam, h, size, it, coord_bits=OPENCV_INTER_BITS), cv_per)}
-    return out
-
-
 def run_cases(cases: list[Case]) -> None:
     """Chạy mọi phép × mọi cách nội suy: đo PSNR, % pixel lệch, thời gian."""
     for case in cases:
@@ -199,9 +178,8 @@ def _diff_panel(fig: plt.Figure, ax: plt.Axes, a: np.ndarray, b: np.ndarray, tit
 
 
 def make_hinh7(cases: list[Case], out_dir: Path = FIG_DIR) -> list[Path]:
-    """Hình 7a (2×3): resize ×4 và xoay 45°; Hình 7b (2×2): phối cảnh và kiểm chứng lượng tử 1/32 px."""
+    """Hình 7a (2×3): resize ×4 và xoay 45°, ảnh tự cài đặt / OpenCV / ảnh hiệu."""
     rows_7a = [c for c in cases if c.name.startswith(("resize", "xoay"))]
-    persp = next(c for c in cases if c.name.startswith("phối cảnh"))
     paths = []
     with plt.rc_context({"axes.titlesize": PANEL_TITLE_SIZE}):
         fig, axes = panel_grid(2, 3, FIG_W_FULL, 1.0)
@@ -212,20 +190,6 @@ def make_hinh7(cases: list[Case], out_dir: Path = FIG_DIR) -> list[Path]:
             _diff_panel(fig, row[2], r["ref"], r["cv"], f"|Hiệu| (0–{DIFF_VMAX:g}), PSNR {format_psnr(r['psnr'])} dB\n"
                         f"lệch >1: {r['pct']:.3f}%, max = {r['max']:.0f}")
         paths.append(save_panels(fig, out_dir, "Hinh7a"))
-
-        cam = images.load_camera()
-        size = (cam.shape[1], cam.shape[0])
-        h = cv2.getPerspectiveTransform(np.float32(PERSP_SRC), np.float32(PERSP_DST))
-        q32 = RW.warp_perspective_ref(cam, h, size, FIG7_INTERP, coord_bits=OPENCV_INTER_BITS)
-        r = persp.results[FIG7_INTERP]
-        fig, axes = panel_grid(2, 2, FIG_W_2X2, 1.0)
-        show_image(axes[0, 0], r["ref"], f"Tự cài đặt: {persp.name}\n{INTERP_LABEL[FIG7_INTERP]}")
-        show_image(axes[0, 1], r["cv"], f"OpenCV: {persp.name}\nINTER_LINEAR")
-        _diff_panel(fig, axes[1, 0], r["ref"], r["cv"],
-                    f"|Hiệu|, tọa độ float64\nPSNR {format_psnr(r['psnr'])} dB")
-        _diff_panel(fig, axes[1, 1], q32, r["cv"],
-                    f"|Hiệu|, tọa độ lượng tử 1/32 px\nPSNR {format_psnr(psnr(q32, r['cv']))} dB")
-        paths.append(save_panels(fig, out_dir, "Hinh7b"))
     return paths
 
 
@@ -272,8 +236,7 @@ def run_comparison() -> dict[str, Any]:
                         for it, r in c.results.items()} for c in cases}
     return {"Hinh7": {"paths": fig_paths}, "Bang3": {"paths": table_paths, "cases": summary,
                                                     "matrix_errs": matrix_errs,
-                                                    "case_matrix_errs": {c.name: c.matrix_err for c in cases}},
-            "quantization": quantized_psnr()}
+                                                    "case_matrix_errs": {c.name: c.matrix_err for c in cases}}}
 
 
 if __name__ == "__main__":

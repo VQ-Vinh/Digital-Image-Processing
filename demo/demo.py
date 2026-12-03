@@ -84,21 +84,23 @@ def run_opencv(args: argparse.Namespace, img: np.ndarray) -> tuple[np.ndarray, s
 
 def run_reference(args: argparse.Namespace, img: np.ndarray) -> np.ndarray:
     """Cùng phép biến đổi bằng bản tự cài đặt (ma trận tự tính, ánh xạ ngược NumPy)."""
+    # Mỗi nhánh thay cv2.getXxx bằng RM.* (tự tính ma trận) và cv2.warpXxx bằng RW.* (tự ánh xạ ngược)
     h, w = img.shape[:2]
     kw = {"interp": args.interp, "border": args.border, "border_value": args.border_value}
-    if args.op == "scale":
+    if args.op == "scale":                      # ↔ cv2.resize
         return RW.resize_ref(img, args.fx, args.fy, args.interp)
     if args.op == "translate":
         return RW.warp_affine_ref(img, RM.translation_matrix(args.tx, args.ty), (w, h), **kw)
-    if args.op == "rotate":
+    if args.op == "rotate":                     # ↔ cv2.getRotationMatrix2D + cv2.warpAffine
         if args.expand:
             m, size = RM.rotation_matrix_expand((w, h), args.angle, args.scale)
         else:
             m, size = RM.rotation_matrix(((w - 1) / 2, (h - 1) / 2), args.angle, args.scale), (w, h)
         return RW.warp_affine_ref(img, m, size, **kw)
-    if args.op == "affine":
+    if args.op == "affine":                     # ↔ cv2.getAffineTransform + cv2.warpAffine
         m = RM.affine_from_3pts(_points(img, AFFINE_SRC_FRAC), _points(img, AFFINE_DST_FRAC))
         return RW.warp_affine_ref(img, m, (w, h), **kw)
+    # ↔ cv2.getPerspectiveTransform + cv2.warpPerspective
     hm = RM.homography_from_4pts(_points(img, PERSP_SRC_FRAC), _points(img, PERSP_DST_FRAC))
     return RW.warp_perspective_ref(img, hm, (w, h), **kw)
 
@@ -127,13 +129,16 @@ def main(argv: list[str] | None = None) -> int:
     show_image(axes[0], img, f"Ảnh gốc {img.shape[1]}×{img.shape[0]}")
     show_image(axes[1], out, f"OpenCV: {desc}\n{flag}, {border}")
     if compare:
+        # So sánh: chạy cùng phép biến đổi bằng bản tự cài đặt, đo thời gian và độ lệch so với OpenCV
         ref = run_reference(args, img)
         t_ref = benchmark(run_reference, args, img, repeat=args.repeat)
+        # PSNR càng cao càng giống (vô cực = trùng khít); pct = % pixel lệch quá 1 mức xám
         p, pct = psnr(ref, out), pct_diff_gt(ref, out)
         print(f"Tự cài đặt: {t_ref.mean_ms:.2f} ms (chậm hơn {t_ref.mean_ms / t_cv.mean_ms:.0f} lần)")
         print(f"PSNR(tự cài đặt, OpenCV) = {format_psnr(p)} dB; pixel lệch >1: {pct:.3f}%; "
               f"lệch lớn nhất: {max_abs_diff(ref, out):.0f}")
         show_image(axes[2], ref, f"Tự cài đặt (NumPy)\n{args.interp}, {args.border}")
+        # Ảnh hiệu |tự cài − OpenCV|, thang 0–3 để thấy cả lệch rất nhỏ (thường chỉ ±1 do làm tròn)
         im = axes[3].imshow(abs_diff(ref, out), cmap="inferno", vmin=0, vmax=DIFF_VMAX)
         axes[3].set_xticks([])
         axes[3].set_yticks([])

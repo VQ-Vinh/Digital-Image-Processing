@@ -1,4 +1,4 @@
-"""Các thí nghiệm khảo sát tham số OpenCV, sinh Hinh1–Hinh6 và Bang1–Bang2.
+"""Các thí nghiệm khảo sát tham số OpenCV, sinh Hinh2–Hinh6 và Bang1–Bang2.
 
 Mỗi hàm ``make_*`` ghi file kết quả và trả về dict số liệu để viết report_numbers.md.
 """
@@ -10,15 +10,14 @@ from typing import Any
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 from compare.benchmark import benchmark
 from compare.metrics import abs_diff, format_psnr, psnr
 from src import app_document as doc
 from src import images
 from src import transforms as T
-from src.config import BENCH_REPEAT, BENCH_WARMUP, FIG_DIR, SIZE_LARGE, SIZE_SMALL, TITLE_FONTSIZE
-from src.plotting import (FIG_W_2X2, FIG_W_FULL, PANEL_TITLE_SIZE, draw_points, panel_grid, save_figure,
+from src.config import BENCH_REPEAT, BENCH_WARMUP, FIG_DIR, SIZE_LARGE, SIZE_SMALL, UINT8_MAX
+from src.plotting import (FIG_W_2X2, FIG_W_FULL, PANEL_TITLE_SIZE, draw_points, panel_grid,
                           save_panels, setup_style, show_image)
 from src.tables import write_table
 
@@ -26,10 +25,12 @@ from src.tables import write_table
 UP_FACTOR: int = 4
 DOWN_FACTOR: float = 1 / UP_FACTOR
 ZOOM_BOX: tuple[int, int, int, int] = (200, 100, 128, 128)   # (x, y, rộng, cao) trên ảnh 512x512
+ALIAS_MARGIN: int = 8   # pixel viền ảnh thu nhỏ bỏ qua khi so với ảnh lý tưởng
 UPSCALE_FLAGS: tuple[int, ...] = (cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC,
                                   cv2.INTER_LANCZOS4, cv2.INTER_AREA)
 DOWNSCALE_FLAGS: tuple[int, ...] = (cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC,
                                     cv2.INTER_LANCZOS4, cv2.INTER_AREA)
+TEXT_FLAGS: tuple[int, ...] = (cv2.INTER_NEAREST, cv2.INTER_AREA)   # Hình 2c chỉ so 2 cờ đối lập
 
 # ---------------------------------------------------------------- Hình 3: tịnh tiến, xoay
 SHIFT: tuple[int, int] = (100, 60)
@@ -55,8 +56,6 @@ BANG2_FLAGS: tuple[tuple[str, int, int], ...] = (
     ("INTER_AREA ↓ + INTER_CUBIC ↑", cv2.INTER_AREA, cv2.INTER_CUBIC),
 )
 
-CELL_IN: float = 2.9   # cạnh mỗi ô hình (inch), dùng cho Hình 1
-
 COFFEE_PANEL_ASPECT: float = 0.72   # ảnh coffee 600×400 (cao/rộng 0,67) cộng lề
 DOC_PANEL_ASPECT: float = 0.95
 DOC_DIFF_VMAX: int = 64        # thang ảnh hiệu của ứng dụng tài liệu (mức xám)
@@ -68,61 +67,6 @@ def _flag(f: int) -> str:
     return T.INTERP_NAME[f]
 
 
-# ============================================================== Hình 1
-def _box(ax: plt.Axes, cx: float, cy: float, w: float, h: float, text: str,
-         fc: str = "#e8f0fe", ec: str = "#1a56db", ls: str = "-") -> None:
-    """Vẽ một khối chữ nhật bo góc có chữ ở giữa."""
-    ax.add_patch(FancyBboxPatch((cx - w / 2, cy - h / 2), w, h, boxstyle="round,pad=0.08",
-                                fc=fc, ec=ec, lw=1.6, ls=ls))
-    ax.text(cx, cy, text, ha="center", va="center", fontsize=TITLE_FONTSIZE, linespacing=1.5)
-
-
-def _arrow(ax: plt.Axes, p0: tuple[float, float], p1: tuple[float, float], dashed: bool = False,
-           rad: float = 0.0, color: str = "#333333") -> None:
-    """Vẽ mũi tên từ p0 đến p1 (nét đứt nếu dashed, cong nếu rad ≠ 0)."""
-    ax.add_patch(FancyArrowPatch(p0, p1, arrowstyle="-|>", mutation_scale=16, lw=1.6, color=color,
-                                 ls="--" if dashed else "-", connectionstyle=f"arc3,rad={rad}"))
-
-
-def make_hinh1(out_dir: Path = FIG_DIR) -> dict[str, Any]:
-    """Hình 1: sơ đồ khối quy trình biến đổi hình học với OpenCV và nhánh đối chứng."""
-    fig, ax = plt.subplots(figsize=(16, 7.2))
-    ax.set_xlim(0, 17)
-    ax.set_ylim(0, 8)
-    ax.axis("off")
-    y_main, h_main = 5.0, 2.1
-    _box(ax, 1.5, y_main, 2.4, h_main, "Đọc ảnh\ncv2.imread\n(uint8, H×W×C)")
-    _box(ax, 5.6, y_main, 4.4, h_main,
-         "Tính ma trận biến đổi\n• getRotationMatrix2D → M 2×3\n• getAffineTransform (3 điểm) → M 2×3"
-         "\n• getPerspectiveTransform (4 điểm) → H 3×3")
-    _box(ax, 10.85, y_main, 4.5, h_main,
-         "Biến đổi ảnh (ánh xạ ngược + nội suy)\n• warpAffine(src, M, dsize)"
-         "\n• warpPerspective(src, H, dsize)\n• resize(src, dsize, fx, fy)")
-    _box(ax, 15.5, y_main, 2.2, h_main, "Ảnh ra\ncv2.imwrite\n/ hiển thị", fc="#e6f4ea", ec="#1e8e3e")
-    _box(ax, 10.85, 2.5, 4.5, 1.35,
-         "Tham số: interpolation (NEAREST, LINEAR,\nCUBIC, AREA, LANCZOS4), borderMode,\nborderValue, dsize",
-         fc="#fef7e0", ec="#b06000")
-    _arrow(ax, (2.75, y_main), (3.35, y_main))
-    _arrow(ax, (7.85, y_main), (8.55, y_main))
-    _arrow(ax, (13.15, y_main), (14.35, y_main))
-    _arrow(ax, (10.85, 3.2), (10.85, y_main - h_main / 2 - 0.1))
-    _arrow(ax, (1.5, y_main + h_main / 2 + 0.1), (10.2, y_main + h_main / 2 + 0.1), rad=-0.18)
-    ax.text(5.6, 7.55, "resize: không cần ma trận, chỉ cần dsize hoặc fx, fy",
-            ha="center", fontsize=TITLE_FONTSIZE, style="italic")
-    ref_color, ref_ec = "#f3e8fd", "#7627bb"
-    _box(ax, 5.6, 0.85, 4.4, 1.25, "Cài đặt tham chiếu (NumPy, không dùng cv2)\n"
-         "ma trận tự tính + ánh xạ ngược + nội suy", fc=ref_color, ec=ref_ec, ls="--")
-    _box(ax, 15.0, 0.85, 3.2, 1.25, "So sánh: PSNR, MSE,\n% pixel lệch, ảnh hiệu, thời gian",
-         fc=ref_color, ec=ref_ec, ls="--")
-    _arrow(ax, (5.6, y_main - h_main / 2 - 0.1), (5.6, 1.6), dashed=True, color=ref_ec)
-    _arrow(ax, (7.85, 0.85), (13.3, 0.85), dashed=True, color=ref_ec)
-    _arrow(ax, (15.5, y_main - h_main / 2 - 0.1), (15.5, 1.6), dashed=True, color=ref_ec)
-    ax.text(10.4, 1.05, "nhánh phụ: đối chứng", ha="center", fontsize=TITLE_FONTSIZE - 1, color=ref_ec,
-            style="italic")
-    path = save_figure(fig, out_dir / "Hinh1.png")
-    return {"paths": [path]}
-
-
 # ============================================================== Hình 2
 def _zoom(img: np.ndarray, box: tuple[int, int, int, int] = ZOOM_BOX) -> np.ndarray:
     """Cắt vùng phóng lớn (x, y, rộng, cao)."""
@@ -130,33 +74,37 @@ def _zoom(img: np.ndarray, box: tuple[int, int, int, int] = ZOOM_BOX) -> np.ndar
     return img[y:y + h, x:x + w]
 
 
-def _alias_std(img: np.ndarray, factor: float) -> float:
-    """Độ lệch chuẩn mức xám trong vùng zone plate có tần số vượt Nyquist sau khi thu nhỏ.
+def _ideal_down(img: np.ndarray, factor: float) -> np.ndarray:
+    """Thu nhỏ lý tưởng: lọc thông thấp chữ nhật tại Nyquist mới (FFT) rồi lấy mẫu đúng vị trí cv2.resize.
 
-    Lý tưởng (lọc thông thấp hoàn hảo) vùng này phải xám đều (std ≈ 0); std càng lớn
-    nghĩa là càng nhiều vân moiré do chồng phổ.
+    cv2.resize lấy mẫu tại x_s = (x + 0.5)/factor − 0.5 = step·x + (step − 1)/2 nên ảnh lọc được dịch
+    (step − 1)/2 pixel (nhân pha trong miền tần số) trước khi lấy mỗi step pixel một mẫu.
     """
-    h, w = img.shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    r = np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2)
-    # Tần số cục bộ tỉ lệ với bán kính, bằng ZONEPLATE_KMAX ở góc ảnh; Nyquist mới = factor·π
-    # (tính theo pixel ảnh gốc) ⇒ chồng phổ khi r > factor·π/KMAX · r_góc.
-    r_corner = np.hypot(w - 1, h - 1) / 2
-    r_nyq = factor * np.pi / images.ZONEPLATE_KMAX * r_corner
-    return float(img[r > r_nyq].std())
+    step = round(1 / factor)
+    f = np.fft.fft2(img.astype(np.float64))
+    fy, fx = np.fft.fftfreq(img.shape[0])[:, None], np.fft.fftfreq(img.shape[1])[None, :]
+    keep = (np.abs(fx) < factor / 2) & (np.abs(fy) < factor / 2)
+    shift = np.exp(2j * np.pi * (fx + fy) * (step - 1) / 2)
+    return np.clip(np.fft.ifft2(f * keep * shift).real[::step, ::step], 0, UINT8_MAX)
+
+
+def _alias_psnr(down: np.ndarray, ideal: np.ndarray, margin: int = ALIAS_MARGIN) -> float:
+    """PSNR (dB) giữa ảnh thu nhỏ và ảnh thu nhỏ lý tưởng, bỏ viền (FFT coi ảnh tuần hoàn nên viền bị sai)."""
+    inner = (slice(margin, -margin), slice(margin, -margin))
+    return psnr(down[inner].astype(np.float64), ideal[inner])
 
 
 def make_hinh2(out_dir: Path = FIG_DIR) -> dict[str, Any]:
-    """Hình 2a–2c: phóng to ×4 (vùng cắt phóng lớn), thu nhỏ ×0.25 trên zone plate (moiré) và ảnh chữ."""
+    """Hình 2a–2c: phóng to ×4 (vùng cắt phóng lớn), thu nhỏ ×0.25 trên ảnh tường gạch (moiré) và ảnh chữ."""
     cam = images.load_camera()
     small = T.resize_to(cam, (cam.shape[1] // UP_FACTOR, cam.shape[0] // UP_FACTOR), cv2.INTER_AREA)
     ups = {f: T.scale(small, UP_FACTOR, interp=f) for f in UPSCALE_FLAGS}
     up_psnr = {_flag(f): psnr(u, cam) for f, u in ups.items()}
 
-    zp, txt = images.make_zoneplate(), images.make_text_image()
+    zp, txt = images.load_bricks(), images.load_text_image()
     downs_zp = {f: T.scale(zp, DOWN_FACTOR, interp=f) for f in DOWNSCALE_FLAGS}
-    downs_txt = {f: T.scale(txt, DOWN_FACTOR, interp=f) for f in DOWNSCALE_FLAGS}
-    alias = {_flag(f): _alias_std(d, DOWN_FACTOR) for f, d in downs_zp.items()}
+    ideal = _ideal_down(zp, DOWN_FACTOR)
+    alias = {_flag(f): _alias_psnr(d, ideal) for f, d in downs_zp.items()}
 
     paths = []
     with plt.rc_context({"axes.titlesize": PANEL_TITLE_SIZE}):
@@ -167,17 +115,17 @@ def make_hinh2(out_dir: Path = FIG_DIR) -> dict[str, Any]:
         paths.append(save_panels(fig, out_dir, "Hinh2a"))
 
         fig, axes = panel_grid(2, 3, FIG_W_FULL, 1.0)
-        show_image(axes.flat[0], zp, f"Zone plate gốc {zp.shape[1]}×{zp.shape[0]}")
+        show_image(axes.flat[0], zp, f"Tường gạch gốc {zp.shape[1]}×{zp.shape[0]}")
         for ax, f in zip(axes.flat[1:], DOWNSCALE_FLAGS):
-            show_image(ax, downs_zp[f], f"{_flag(f)}\nđộ lệch chuẩn > Nyquist = {alias[_flag(f)]:.1f}")
+            show_image(ax, downs_zp[f], f"{_flag(f)}, ×{DOWN_FACTOR:g}\nPSNR so với lý tưởng = {alias[_flag(f)]:.2f} dB")
         paths.append(save_panels(fig, out_dir, "Hinh2b"))
 
-        fig, axes = panel_grid(2, 3, FIG_W_FULL, 1.0)
+        fig, axes = panel_grid(1, 3, FIG_W_FULL, 1.0)
         show_image(axes.flat[0], txt, f"Ảnh chữ gốc {txt.shape[1]}×{txt.shape[0]}")
-        for ax, f in zip(axes.flat[1:], DOWNSCALE_FLAGS):
-            show_image(ax, downs_txt[f], f"{_flag(f)}, ×{DOWN_FACTOR:g}")
+        for ax, f in zip(axes.flat[1:], TEXT_FLAGS):
+            show_image(ax, T.scale(txt, DOWN_FACTOR, interp=f), f"{_flag(f)}, ×{DOWN_FACTOR:g}")
         paths.append(save_panels(fig, out_dir, "Hinh2c"))
-    return {"paths": paths, "up_psnr": up_psnr, "alias_std": alias,
+    return {"paths": paths, "up_psnr": up_psnr, "alias_psnr": alias,
             "small_size": small.shape[::-1], "zoom_box": ZOOM_BOX}
 
 
@@ -192,10 +140,11 @@ def _kept_ratio(size: tuple[int, int], m: np.ndarray, out_size: tuple[int, int])
 
 
 def make_hinh3(out_dir: Path = FIG_DIR) -> dict[str, Any]:
-    """Hình 3a–3c: xoay giữ / mở rộng khung; tịnh tiến và lỗi quên bù tịnh tiến; các borderMode."""
+    """Hình 3a, 3c: xoay giữ / mở rộng khung; các borderMode. Tịnh tiến chỉ tính tỉ lệ ảnh còn lại."""
     img = images.load_coffee()
     size = T.image_size(img)
     kept_keep, sizes_expand = {}, {}
+    kept_shift = _kept_ratio(size, T.translation_matrix(*SHIFT), size)  # số liệu tịnh tiến, không vẽ hình
     paths = []
     with plt.rc_context({"axes.titlesize": PANEL_TITLE_SIZE}):
         fig, axes = panel_grid(2, 3, FIG_W_FULL, COFFEE_PANEL_ASPECT)
@@ -210,21 +159,6 @@ def make_hinh3(out_dir: Path = FIG_DIR) -> dict[str, Any]:
                        f"Xoay {a:g}°, mở rộng khung {out_size[0]}×{out_size[1]}\n"
                        f"còn {_kept_ratio(size, m, out_size):.1f}% ảnh gốc")
         paths.append(save_panels(fig, out_dir, "Hinh3a"))
-
-        fig, axes = panel_grid(2, 2, FIG_W_2X2, COFFEE_PANEL_ASPECT)
-        kept_shift = _kept_ratio(size, T.translation_matrix(*SHIFT), size)
-        show_image(axes[0, 0], img, f"Ảnh gốc {size[0]}×{size[1]}")
-        show_image(axes[0, 1], T.translate(img, *SHIFT),
-                   f"Tịnh tiến tx = {SHIFT[0]}, ty = {SHIFT[1]}\ncòn {kept_shift:.1f}% ảnh gốc")
-        # Lỗi thường gặp: tính khung mới nhưng quên cộng bù tịnh tiến.
-        a = ANGLES[1]
-        m_wrong, _ = T.rotation_matrix(size, a, expand=False)
-        out_size = T.expanded_size(size, a)
-        show_image(axes[1, 0], cv2.warpAffine(img, m_wrong, out_size),
-                   f"Xoay {a:g}°, khung {out_size[0]}×{out_size[1]}\nKHÔNG cộng bù tịnh tiến")
-        show_image(axes[1, 1], T.rotate(img, a, expand=True),
-                   f"Xoay {a:g}°, khung {out_size[0]}×{out_size[1]}\ncó cộng bù tịnh tiến")
-        paths.append(save_panels(fig, out_dir, "Hinh3b"))
 
         fig, axes = panel_grid(2, 3, FIG_W_FULL, COFFEE_PANEL_ASPECT)
         show_image(axes.flat[0], img, f"Ảnh gốc {size[0]}×{size[1]}")
@@ -252,7 +186,7 @@ def _four_panels(img: np.ndarray, out: np.ndarray, board: np.ndarray, board_out:
 
 def make_hinh4(out_dir: Path = FIG_DIR) -> dict[str, Any]:
     """Hình 4: affine xác định bởi 3 cặp điểm (ảnh màu và bàn cờ), lưới 2×2."""
-    img, board = images.load_astronaut(), images.make_checkerboard()
+    img, board = images.load_astronaut(), images.load_checkerboard()
     out, m = T.affine_3pts(img, AFFINE_SRC, AFFINE_DST)
     board_out, _ = T.affine_3pts(board, AFFINE_SRC, AFFINE_DST)
     err = float(np.abs(T.apply_affine_to_points(m, AFFINE_SRC) - AFFINE_DST).max())
@@ -264,7 +198,7 @@ def make_hinh4(out_dir: Path = FIG_DIR) -> dict[str, Any]:
 
 def make_hinh5(out_dir: Path = FIG_DIR) -> dict[str, Any]:
     """Hình 5: phối cảnh xác định bởi 4 cặp điểm (ảnh màu và bàn cờ), lưới 2×2."""
-    img, board = images.load_astronaut(), images.make_checkerboard()
+    img, board = images.load_astronaut(), images.load_checkerboard()
     out, h = T.perspective_4pts(img, PERSP_SRC, PERSP_DST)
     board_out, _ = T.perspective_4pts(board, PERSP_SRC, PERSP_DST)
     err = float(np.abs(T.apply_homography_to_points(h, PERSP_SRC) - PERSP_DST).max())
@@ -423,7 +357,7 @@ def run_all_experiments() -> dict[str, Any]:
     """Chạy mọi thí nghiệm phần chính (OpenCV). Trả về dict số liệu theo tên hình/bảng."""
     setup_style()
     return {
-        "Hinh1": make_hinh1(), "Hinh2": make_hinh2(), "Hinh3": make_hinh3(), "Hinh4": make_hinh4(),
+        "Hinh2": make_hinh2(), "Hinh3": make_hinh3(), "Hinh4": make_hinh4(),
         "Hinh5": make_hinh5(), "Hinh6": make_hinh6(), "Bang1": make_bang1(), "Bang2": make_bang2(),
     }
 

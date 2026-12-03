@@ -1,4 +1,4 @@
-"""Sinh lại toàn bộ results/ (Hinh1–7, Bang1–3, report_numbers.md) bằng một lệnh.
+"""Sinh lại toàn bộ results/ (Hinh2–7, Bang1–3, report_numbers.md) bằng một lệnh.
 
 Cách dùng:  python run_all.py
 """
@@ -44,9 +44,9 @@ def main() -> None:
     files = write_data_files()
     print(f"[1/4] Ghi {len(files)} ảnh thử vào {DATA_DIR}")
     res = run_all_experiments()
-    print(f"[2/4] Phần chính (OpenCV): Hinh1–Hinh6 (gồm 2a–2c, 3a–3c), Bang1–Bang2 → {FIG_DIR}, {TABLE_DIR}")
+    print(f"[2/4] Phần chính (OpenCV): Hinh2a–2c, Hinh3a, Hinh3c, Hinh4–Hinh6b, Bang1–Bang2 → {FIG_DIR}, {TABLE_DIR}")
     cmp = run_comparison()
-    print("[3/4] Phần đối chứng: Hinh7a–7b, Bang3")
+    print("[3/4] Phần đối chứng: Hinh7a, Bang3")
     path = write_report(res, cmp)
     make_doc_copies(FIG_DIR, FIG_DIR / "doc")
     print(f"[4/4] Ghi {path} và bản JPEG nhẹ của các hình vào {FIG_DIR / 'doc'}")

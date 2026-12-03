@@ -1,4 +1,4 @@
-"""Tạo và nạp ảnh thử: ảnh có sẵn của skimage.data và ảnh tổng hợp (không tải từ Internet)."""
+"""Nạp ảnh thử: ảnh của skimage.data và ảnh tải từ Internet trong data/nguon/ (nguồn: data/NGUON_ANH.md)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,20 +10,21 @@ from skimage import data as skdata
 
 from src.config import DATA_DIR, SEED, SIZE_LARGE, SIZE_SMALL
 
-CHECKER_SQUARE: int = 32           # cạnh ô bàn cờ (px)
-ZONEPLATE_KMAX: float = np.pi      # tần số cục bộ lớn nhất ở góc ảnh (rad/px), = Nyquist
-TEXT_FONT: int = cv2.FONT_HERSHEY_SIMPLEX
-TEXT_LINES: tuple[str, ...] = ("EE3035", "Geometric", "Transform", "OpenCV 4.x", "x' = Mx")
+SRC_DIR: Path = DATA_DIR / "nguon"
+CHESSBOARD_FILE: Path = SRC_DIR / "chessboard.png"     # OpenCV samples/data/chessboard.png
+BRICKS_FILE: Path = SRC_DIR / "bricks.jpg"             # Wikimedia Commons: Moire pattern of bricks.jpg
+TYPESCRIPT_FILE: Path = SRC_DIR / "typescript.jpg"     # Wikimedia Commons: Edited Typescript (page 1)
+TABLE_FILE: Path = SRC_DIR / "table.jpg"               # Wikimedia Commons: Weatherworn top of wooden table.jpg
+BRICKS_XY: tuple[int, int] = (110, 0)                  # góc trên trái vùng cắt 512×512: chỉ có tường gạch
+TEXT_XY: tuple[int, int] = (256, 1696)                 # vùng 512×512 nhiều chữ nhất của trang đánh máy
 
-# Ảnh tài liệu tổng hợp (tỉ lệ A4 ≈ 1 : 1.414).
-DOC_SIZE: tuple[int, int] = (600, 848)
+# Ảnh tài liệu chụp nghiêng ghép: trang đánh máy (tỉ lệ thư Mỹ 1 : 1.294) dán lên ảnh mặt bàn.
+DOC_SIZE: tuple[int, int] = (600, 777)
 DOC_CANVAS: tuple[int, int] = (1280, 960)
 # Góc TL, TR, BR, BL: mép trên xa máy ảnh nên ngắn hơn mép dưới, trang hơi xoay.
 DOC_CORNERS: np.ndarray = np.array([[420, 90], [900, 140], [980, 880], [400, 850]], dtype=np.float64)
 DOC_NOISE_SIGMA: float = 3.0
 DOC_JPEG_QUALITY: int = 92
-DOC_WORDS: tuple[str, ...] = ("anh", "so", "bien", "doi", "hinh", "hoc", "ma", "tran", "noi",
-                              "suy", "pixel", "affine", "phoi", "canh", "xoay", "tinh", "tien")
 
 
 def to_gray(img: np.ndarray) -> np.ndarray:
@@ -51,84 +52,51 @@ def make_large(img: np.ndarray, size: tuple[int, int] = SIZE_LARGE) -> np.ndarra
     return cv2.resize(img, size, interpolation=cv2.INTER_LANCZOS4)
 
 
-def make_checkerboard(size: tuple[int, int] = SIZE_SMALL, square: int = CHECKER_SQUARE) -> np.ndarray:
-    """Ảnh bàn cờ đen trắng, kích thước (rộng, cao)."""
+def _crop(img: np.ndarray, xy: tuple[int, int], size: tuple[int, int] = SIZE_SMALL) -> np.ndarray:
+    """Cắt vùng size = (rộng, cao) có góc trên trái xy = (x, y)."""
+    (x, y), (w, h) = xy, size
+    return img[y:y + h, x:x + w]
+
+
+def load_checkerboard(size: tuple[int, int] = SIZE_SMALL) -> np.ndarray:
+    """Bàn cờ của OpenCV (chessboard.png): cắt phần vuông của bàn cờ rồi thu về size bằng INTER_AREA."""
+    img = to_gray(read_rgb(CHESSBOARD_FILE))
+    ys, xs = np.nonzero(img < 128)
+    side = min(xs.max() - xs.min(), ys.max() - ys.min()) + 1
+    square = img[ys.min():ys.min() + side, xs.min():xs.min() + side]
+    return cv2.resize(square, size, interpolation=cv2.INTER_AREA)
+
+
+def load_bricks() -> np.ndarray:
+    """Ảnh xám 512×512 cắt từ ảnh tường gạch gây moiré khi thu nhỏ (bài Aliasing, Wikipedia)."""
+    return _crop(to_gray(read_rgb(BRICKS_FILE)), BRICKS_XY)
+
+
+def load_text_image() -> np.ndarray:
+    """Ảnh xám 512×512 cắt từ trang đánh máy scan: nét chữ mảnh, dễ thấy răng cưa khi thu nhỏ."""
+    return _crop(to_gray(read_rgb(TYPESCRIPT_FILE)), TEXT_XY)
+
+
+def _load_flat_document(size: tuple[int, int]) -> np.ndarray:
+    """Trang tài liệu phẳng (RGB): trang đánh máy scan thu về size."""
+    return cv2.resize(read_rgb(TYPESCRIPT_FILE), size, interpolation=cv2.INTER_AREA)
+
+
+def _load_background(size: tuple[int, int]) -> np.ndarray:
+    """Nền mặt bàn (RGB): ảnh mặt bàn gỗ phóng/thu cho phủ kín size rồi cắt giữa, tối dần sang phải."""
     w, h = size
-    yy, xx = np.mgrid[0:h, 0:w]
-    board = ((xx // square + yy // square) % 2).astype(np.uint8)
-    return board * np.uint8(255)
-
-
-def make_zoneplate(size: tuple[int, int] = SIZE_SMALL, kmax: float = ZONEPLATE_KMAX) -> np.ndarray:
-    """Ảnh 'zone plate' cos(k r^2): tần số tăng dần ra mép, dễ thấy moiré khi thu nhỏ."""
-    w, h = size
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
-    r2 = (xx - (w - 1) / 2) ** 2 + (yy - (h - 1) / 2) ** 2
-    r_max = np.hypot(w - 1, h - 1) / 2
-    k = kmax / (2 * r_max)  # tần số cục bộ d(k r^2)/dr = 2kr = kmax tại góc ảnh
-    return np.uint8(np.round(127.5 * (1 + np.cos(k * r2))))
-
-
-def make_text_image(size: tuple[int, int] = SIZE_SMALL) -> np.ndarray:
-    """Ảnh chữ đen trên nền trắng, vẽ không khử răng cưa (LINE_8) để dễ thấy răng cưa."""
-    w, h = size
-    img = np.full((h, w), 255, np.uint8)
-    line_h = h // (len(TEXT_LINES) + 1)
-    for i, text in enumerate(TEXT_LINES):
-        font_scale = line_h / 40
-        cv2.putText(img, text, (w // 16, line_h * (i + 1)), TEXT_FONT, font_scale, 0,
-                    thickness=max(1, line_h // 30), lineType=cv2.LINE_8)
-    return img
-
-
-def _make_flat_document(size: tuple[int, int], rng: np.random.Generator) -> np.ndarray:
-    """Trang tài liệu phẳng (RGB): tiêu đề, các dòng chữ, một bảng kẻ ô."""
-    w, h = size
-    doc = np.full((h, w, 3), 250, np.uint8)
-    margin = w // 12
-    cv2.putText(doc, "BAO CAO BAI TAP LON", (margin, h // 12), TEXT_FONT, 1.0, (20, 20, 20), 2, cv2.LINE_AA)
-    cv2.putText(doc, "EE3035 - Xu ly anh so", (margin, h // 12 + 40), TEXT_FONT, 0.7, (60, 60, 160), 2,
-                cv2.LINE_AA)
-    y = h // 12 + 90
-    line_gap = 26
-    for _ in range(12):
-        words = rng.choice(DOC_WORDS, size=7)
-        cv2.putText(doc, " ".join(words), (margin, y), TEXT_FONT, 0.6, (30, 30, 30), 1, cv2.LINE_AA)
-        y += line_gap
-    # Bảng 4 x 3 ô.
-    top, rows, cols = y + 10, 4, 3
-    cell_w, cell_h = (w - 2 * margin) // cols, 40
-    for r in range(rows + 1):
-        cv2.line(doc, (margin, top + r * cell_h), (margin + cols * cell_w, top + r * cell_h), (0, 0, 0), 2)
-    for c in range(cols + 1):
-        cv2.line(doc, (margin + c * cell_w, top), (margin + c * cell_w, top + rows * cell_h), (0, 0, 0), 2)
-    for r in range(rows):
-        for c in range(cols):
-            cv2.putText(doc, f"{rng.integers(10, 99)}.{rng.integers(0, 9)}",
-                        (margin + c * cell_w + 12, top + r * cell_h + 28), TEXT_FONT, 0.6, (0, 0, 0), 1,
-                        cv2.LINE_AA)
-    y = top + rows * cell_h + 40
-    while y < h - margin:
-        words = rng.choice(DOC_WORDS, size=7)
-        cv2.putText(doc, " ".join(words), (margin, y), TEXT_FONT, 0.6, (30, 30, 30), 1, cv2.LINE_AA)
-        y += line_gap
-    return doc
-
-
-def _make_background(size: tuple[int, int], rng: np.random.Generator) -> np.ndarray:
-    """Nền mặt bàn màu nâu, có vân nhiễu tần số thấp và độ sáng giảm dần."""
-    w, h = size
-    noise = rng.normal(0, 1, (h // 16, w // 16)).astype(np.float32)
-    noise = cv2.resize(noise, (w, h), interpolation=cv2.INTER_CUBIC)
-    base = np.array([110, 75, 45], np.float32)  # nâu gỗ (RGB)
-    bg = base[None, None, :] * (1 + 0.12 * noise[..., None])
+    img = read_rgb(TABLE_FILE)
+    k = max(w / img.shape[1], h / img.shape[0])
+    img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
+    y0, x0 = (img.shape[0] - h) // 2, (img.shape[1] - w) // 2
+    bg = img[y0:y0 + h, x0:x0 + w].astype(np.float32)
     xx = np.linspace(1.0, 0.75, w, dtype=np.float32)
     return np.clip(bg * xx[None, :, None], 0, 255).astype(np.uint8)
 
 
 @dataclass
 class SyntheticDocument:
-    """Ảnh tài liệu chụp nghiêng tổng hợp cùng dữ liệu đúng (ground truth)."""
+    """Ảnh tài liệu chụp nghiêng ghép từ ảnh thật, cùng dữ liệu đúng (ground truth)."""
 
     photo: np.ndarray        # ảnh "chụp nghiêng" (RGB)
     flat: np.ndarray         # trang tài liệu phẳng ban đầu (RGB)
@@ -138,11 +106,11 @@ class SyntheticDocument:
 def make_synthetic_document(seed: int = SEED) -> SyntheticDocument:
     """Tạo ảnh 'tài liệu chụp nghiêng' bằng warpPerspective trang phẳng lên nền bàn."""
     rng = np.random.default_rng(seed)
-    flat = _make_flat_document(DOC_SIZE, rng)
+    flat = _load_flat_document(DOC_SIZE)
     w, h = DOC_SIZE
     src = np.float32([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]])
     hmat = cv2.getPerspectiveTransform(src, np.float32(DOC_CORNERS))
-    photo = _make_background(DOC_CANVAS, rng)
+    photo = _load_background(DOC_CANVAS)
     cv2.warpPerspective(flat, hmat, DOC_CANVAS, dst=photo, flags=cv2.INTER_LINEAR,
                         borderMode=cv2.BORDER_TRANSPARENT)
     shade = np.linspace(1.0, 0.85, DOC_CANVAS[1], dtype=np.float32)[:, None, None]
@@ -177,9 +145,9 @@ def write_data_files(data_dir: Path = DATA_DIR) -> list[Path]:
         "astronaut.png": load_astronaut(),
         "coffee.png": load_coffee(),
         "coffee_1920x1080.png": make_large(load_coffee()),
-        "checkerboard.png": make_checkerboard(),
-        "zoneplate.png": make_zoneplate(),
-        "text.png": make_text_image(),
+        "checkerboard.png": load_checkerboard(),
+        "bricks.png": load_bricks(),
+        "text.png": load_text_image(),
         "doc.jpg": make_synthetic_document().photo,
     }
     paths = []
